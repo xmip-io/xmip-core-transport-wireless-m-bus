@@ -3,7 +3,7 @@ name = "xmip-core-transport-wireless-m-bus"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-wireless-m-bus"
+repository = "https://github.com/xmip-io/xmip-core-transport-wireless-m-bus"
 description = "Wireless M-Bus transport: EN 13757-4 over the air — the link layer frame of length, control, manufacturer, address and control information with a CRC per block, carrying the same records and the same meter as wired M-Bus; a USB receiver stick on a serial port, or a loopback radio in process. A xmip-core-transport technology."
 publish.workspace = true
 

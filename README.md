@@ -1,6 +1,6 @@
 # xmip-core-transport-wireless-m-bus
 
-Wireless M-Bus transport: EN 13757-4 over the air — the link layer frame of length, control, manufacturer, address and control information with a CRC per block, carrying the same records and the same meter as wired M-Bus; a USB receiver stick on a serial port, or a loopback radio in process. A technology of [xmip-core-transport](https://github.com/IlleNilsson/xmip-core-transport).
+Wireless M-Bus transport: EN 13757-4 over the air — the link layer frame of length, control, manufacturer, address and control information with a CRC per block, carrying the same records and the same meter as wired M-Bus; a USB receiver stick on a serial port, or a loopback radio in process. A technology of [xmip-core-transport](https://github.com/xmip-io/xmip-core-transport).
 
 ## The air
 
@@ -105,4 +105,4 @@ What a Location of this technology is configured with is two `const`s in its `de
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.
