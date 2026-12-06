@@ -1,6 +1,13 @@
 # xmip-core-transport-wireless-m-bus
 
-Wireless M-Bus transport: EN 13757-4 over the air — the link layer frame of length, control, manufacturer, address and control information with a CRC per block, carrying the same records and the same meter as wired M-Bus; a USB receiver stick on a serial port, or a loopback radio in process. A technology of [xmip-core-transport](https://github.com/xmip-io/xmip-core-transport).
+Wireless M-Bus (Meter-Bus, EN 13757-4) transport: the link layer frame of
+length, control, manufacturer, address and control information, with a CRC
+(cyclic redundancy check) per block, carrying the same records and the same
+meter as wired M-Bus. A Send Location writes each Message to its meter as
+records in `SND_UD` telegrams, each acknowledged; a Receive Location takes
+what the meter sends unasked (`SND_NR`), or, where nothing came within its
+`timeout`, reads the Stream the meter holds by `REQ_UD2`. A technology of
+[xmip-core-transport](https://github.com/xmip-io/xmip-core-transport).
 
 ## The air
 
@@ -9,7 +16,11 @@ in-process radio (`LoopbackRadio`). Any other address is the serial port a
 USB receiver stick is on, `/dev/ttyUSB0` or `COM3`, opened by the serial
 technology as every serial port is; the transport speaks to the stick
 through `Receiver`, a `Line` like the loopback radio, so everything above the
-air is the same for both.
+air is the same for both. `xmip-service` links it on every platform.
+
+An arrival's origin names the air and the meter,
+`wmbus://<air>/<manufacturer>-<ident>`, with `?unsolicited=true` for what
+the meter sent unasked.
 
 ## The receiver stick
 
@@ -22,25 +33,22 @@ version 2.4, 2026-06-03, document 4000/40140/0178,
 Why this one, as found on 2026-11-27:
 
 - **What is used.** [wmbusmeters](https://github.com/wmbusmeters/wmbusmeters),
-  the widely used open-source reader, lists the receivers it drives: IMST's iM871A and iU891A, Amber's (now Würth Elektronik's)
-  AMB8465 and AMB3665, the CUL family, Radiocraft's RC1180, and an RTL-SDR
-  radio through rtl_wmbus or rtl_433. The RTL-SDR ones are a radio the host
+  the widely used open-source reader, lists the receivers it drives: IMST's
+  iM871A and iU891A, Amber's (now Würth Elektronik's) AMB8465 and AMB3665,
+  the CUL family, Radiocrafts' RC1180, and an RTL-SDR (software-defined
+  radio) through rtl_wmbus or rtl_433. The RTL-SDR ones are a radio the host
   decodes itself, with no host protocol and no serial port to speak to.
-- **The iM871A is discontinued.** It is the first stick wmbusmeters lists,
-  and IMST's
+- **The iM871A is discontinued.** IMST's
   [end-of-life notice](https://wireless-solutions.de/data/assets/uploads/iM871A_iM871A_usb_EoL_Notification_2.pdf)
-  names the iU891A-XL and the iU893A-XL its successors; IMST's own shop lists
-  the iM871A-USB as discontinued. Its protocol, the older *WMBus HCI
-  Specification*, answered 404 at the address IMST's shop gave it.
+  names the iU891A-XL and the iU893A-XL its successors.
 - **The successors' protocol is one public document, current and complete.**
-  It is downloaded without registering; it gives the framing (SLIP, RFC
-  1055), the check (CRC-16/IBM-SDLC, a catalogued CRC with its check value),
-  every message, and the bytes of a ping, which this crate's tests hold. The
-  format is IMST's WiMOD one, which its other products speak too.
+  It is downloaded without registering; it gives the framing (SLIP, the
+  Serial Line Internet Protocol, RFC 1055), the check (CRC-16/IBM-SDLC),
+  every message, and the bytes of a ping, which this crate's tests hold. It
+  is IMST's WiMOD format, shared with its other products.
 - **The AMB8465's is two documents.** Würth's manual of the stick (the
-  Metis-I USB radio stick, 2605056083001, formerly AMB8465-M) leaves its
-  command set to the manual of the module inside it, which refused an
-  automated download (403).
+  Metis-I USB radio stick, formerly AMB8465-M) leaves its command set to the
+  manual of the module inside it, which could not be downloaded unattended.
 
 What the transport does with the stick:
 
@@ -50,13 +58,13 @@ What the transport does with the stick:
   the host and the address filter taken off, and it is written back, the
   LED, the calibration and the rest as they were. It is kept in RAM, not
   the stick's default configuration.
-- **`mode` is the meter's**, `s`, `t` or `c`, `t` where it is left out: the
-  stick listens in S, or in C and T at once, and sends to the meter in
-  format A, in S's Manchester for S and T and at 50 kbit/s for C, what
-  EN 13757-4 gives the other device in each mode's bidirectional form
-  ([Radiocrafts' overview](https://radiocrafts.com/?p=8544)). **`power`** is what it sends
-  at, -1 to +13 dBm, 10 where it is left out: the specification lists the
-  range of one module, -1 to +13, and of the sticks none yet.
+- **`mode` is the meter's**, `s`, `t` or `c`: the stick listens in S, or in
+  C and T at once, and sends to the meter in format A, in S's Manchester for
+  S and T and at 50 kbit/s for C, what EN 13757-4 gives the other device in
+  each mode's bidirectional form
+  ([Radiocrafts' overview](https://radiocrafts.com/?p=8544)). **`power`** is
+  what it sends at: the specification lists the range of one module, -1 to
+  +13 dBm, and of the sticks none yet.
 - **A frame goes out plain** in one send request (Send WM-Bus Message,
   `31h`), the stick putting on its length and CRCs, the port held until the
   stick's response, which comes within a second as the specification has
@@ -72,14 +80,12 @@ What the transport does with the stick:
   and one receive reads the port at a time while the others wait, holding
   nothing. A meter's last 16 telegrams are kept for its Location; a
   telegram heard from it before a request to it is no answer and is let go;
-  a meter no Location listens for is let go.
+  a meter no Location listens for is let go, unless a Location listens at
+  the broadcast address.
 
-Not built: the stick's encryption and decryption (its device list and keys,
-modes 5 and 7), sending under the stick's own address (`39h`), scan mode,
-the stick's firmware update and its reset over USB. The specification's
-table of message identifiers gives Send WM-Bus Message as the radio
-modules' alone, where its own section names the iU891A-XL too; this crate
-goes by the section.
+The specification's table of message identifiers gives Send WM-Bus Message
+as the radio modules' alone, where its own section names the iU891A-XL too;
+this crate goes by the section.
 
 **No stick was plugged in** (the owner, 2026-11-27, on transports that need
 hardware: *let's do your best for now. I'm not going to buy all that
@@ -98,9 +104,42 @@ verdict has nothing to tell the meter, whichever it is: a receive cycle that
 did not complete loses nothing, and the next read finds it again. Each Stream
 arrives whole.
 
+## Security
+
+- **The wire.** On the air in the clear both ways: a telegram goes out
+  unencrypted (`31h`) and no key is set on the stick (`src/hci.rs`); the
+  serial line to the stick is the host's. A receive hands the identity gates
+  the meter's identification number from its link address, which nothing
+  proves.
+- **What it presents.** Nothing; naming a `secret` refuses the Location as
+  the node starts.
+- **Not spoken yet.** EN 13757-7's security modes 5 and 7 (AES-128),
+  neither by this crate nor through the stick's own device list and keys
+  (open problem 278).
+
+## Not built yet
+
+- Sending under the stick's own address (`39h`).
+- The stick's scan mode.
+- The stick's firmware update, and its reset over USB.
+
 ## The declaration
 
-What a Location of this technology is configured with is two `const`s in its `declaration` module, `src/declaration.rs`, beside the code, which `Configured` reads (ADR-0064, amendment 2026-11-26): `declaration::SETTINGS`, `manufacturer`, `ident`, `version`, `medium`, `mode`, `power` and `timeout`, and `SCHEMES`, `wmbus`; `timeout`'s default, `declaration::TIMEOUT`, is declared there too, the code takes it from there, and the crate root names it as before. Built with its `declaration` feature alone (`--no-default-features --features declaration`), the crate is those and nothing more: its code and every crate the code is built on — the m-bus technology, whose records and meter it carries, and the serial technology, whose port the stick is on, among them — are behind the default feature. So the library the surfaces load carries it without the code, through the gathering crate xmip-core-declaration (open problem 48), and the language server and the desktop suggest and check a wireless M-Bus Location's settings though no node in their process loaded the technology. `test/Declaration.Test.ps1` in the estate holds that the declaration builds nothing the transport capability does not.
+`src/declaration.rs` declares the settings and the scheme `wmbus`, which
+`Configured` reads; the crate builds with its `declaration` feature alone,
+as the capability's guide says:
+[The declaration](https://github.com/xmip-io/xmip-core-transport/blob/main/doc/adding-a-transport.md#the-declaration).
+`TIMEOUT`, the default wait for a meter, is declared there too.
+
+| setting | side | default | what it sets |
+| --- | --- | --- | --- |
+| `manufacturer` | both | required | the meter maker's three-letter code |
+| `ident` | both | required | the meter's eight-digit identification number |
+| `version` | both | required | the version byte of the meter's link address |
+| `medium` | both | required | the meter's device type by EN 13757-3, 7 for water |
+| `mode` | both | `t` | the EN 13757-4 mode the stick listens and answers in |
+| `power` | both | 10 dBm | the stick's transmit power, -1 to +13 dBm |
+| `timeout` | both | 1 second | the wait for a meter's answer |
 
 ## Verification
 
