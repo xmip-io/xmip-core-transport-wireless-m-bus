@@ -28,6 +28,7 @@ use crate::frame::{ACK, BROADCAST, Frame, REQ_UD2, RSP_UD, SND_NKE, SND_UD};
 use crate::{ANSWER_ROOM, WirelessMBusTransport};
 
 /// A meter listening on an in-process radio.
+#[derive(Debug)]
 pub struct LoopbackRadio {
     meter: Arc<Meter>,
     to_device: Mutex<VecDeque<Vec<u8>>>,

@@ -15,6 +15,7 @@
 //! it, so the stick is set once for all of them.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::mem::DropGuard;
 use std::sync::Mutex;
 use std::time::Duration;
 use xcore::lock::Locked;
@@ -28,14 +29,14 @@ use crate::frame::BROADCAST;
 const KEPT: usize = 16;
 
 /// What one stick heard, and who reads its port.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Heard {
     kept: Mutex<Kept>,
     /// Told when a telegram is kept and when a receive lets the port go.
     told: Wake,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Kept {
     /// The telegrams heard and not yet taken, as the air carries them, by
     /// the meter that sent them, for each meter a Location listens for.
@@ -56,17 +57,17 @@ pub(crate) enum Next<'a> {
     Quiet,
 }
 
-/// A receive's turn to read the port.
-pub(crate) struct Reading<'a>(&'a Heard);
-
-impl Drop for Reading<'_> {
-    fn drop(&mut self) {
-        self.0.kept.locked().reading = false;
-        self.0.told.notify_all();
-    }
-}
+/// A receive's turn to read the port, let go (`Heard::let_go`) as it is
+/// dropped.
+pub(crate) type Reading<'a> = DropGuard<&'a Heard, fn(&'a Heard)>;
 
 impl Heard {
+    /// The port's reading let go, and every receive waiting for it told.
+    fn let_go(heard: &Self) {
+        heard.kept.locked().reading = false;
+        heard.told.notify_all();
+    }
+
     /// A Location listens for `meter`'s telegrams.
     pub(crate) fn listen_for(&self, meter: [u8; 8]) {
         self.kept.locked().by_meter.entry(meter).or_default();
@@ -117,7 +118,7 @@ impl Heard {
             return Next::Quiet;
         }
         kept.reading = true;
-        Next::Read(Reading(self))
+        Next::Read(DropGuard::new(self, Self::let_go))
     }
 
     /// The link mode the stick listens in, where it was set to.

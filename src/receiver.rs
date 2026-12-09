@@ -33,7 +33,7 @@ use crate::hci::{
 use crate::heard::{Heard, Next};
 
 /// A Location's side of a receiver stick on a serial port.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Receiver {
     port: SerialTransport,
     /// The meter whose telegrams this side takes.

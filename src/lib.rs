@@ -108,6 +108,19 @@ pub struct WirelessMBusTransport {
     timeout: Duration,
 }
 
+/// The device by its air's name, the meter it talks to and its wait; the
+/// air, which has no `Debug` of its own, left out.
+#[cfg(feature = "default")]
+impl std::fmt::Debug for WirelessMBusTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WirelessMBusTransport")
+            .field("air", &self.air.name())
+            .field("address", &self.address)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
 #[cfg(feature = "default")]
 impl WirelessMBusTransport {
     /// A device on `air`, talking to the meter at link `address`.
@@ -236,14 +249,12 @@ fn records_of(frame: &Frame, control: u8) -> Result<(Vec<u8>, bool)> {
 
 #[cfg(feature = "default")]
 fn acknowledged(answer: &Frame) -> Result<()> {
-    if answer.control == ACK {
-        Ok(())
-    } else {
-        Err(protocol_error(format!(
+    (answer.control == ACK).ok_or_else(|| {
+        protocol_error(format!(
             "control {:#04x} where an acknowledgement was due",
             answer.control
-        )))
-    }
+        ))
+    })
 }
 
 #[cfg(feature = "default")]
@@ -337,8 +348,8 @@ impl Configured for WirelessMBusTransport {
         let air: Arc<dyn Line> = match address {
             "loopback" => Arc::new(loopback::LoopbackRadio::new(Meter::new(identity))),
             port => {
-                // The declaration holds the power within a byte's range.
-                let power = i8::try_from(settings.integer("power")).unwrap_or(0);
+                let power = i8::try_from(settings.integer("power"))
+                    .map_err(|_| protocol_error("a power outside a byte's range"))?;
                 let mode = Mode::named(settings.text("mode"))?;
                 Arc::new(Receiver::on(port, link, mode, power))
             }

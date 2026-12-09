@@ -38,6 +38,7 @@ const STARTED: [u8; 11] = [OFF, 0, 0, 0, 0, 50, 0, 0x60, 0xea, 0, 0];
 const SIGNAL: i8 = -60;
 
 /// A receiver stick with a meter in range.
+#[derive(Debug)]
 pub struct Stick {
     radio: LoopbackRadio,
     configuration: Mutex<Vec<u8>>,
@@ -94,8 +95,7 @@ impl Stick {
     /// # Errors
     /// A frame over a telegram's data.
     pub fn hears(&self, frame: &Frame) -> Result<Option<Vec<u8>>> {
-        let heard = self.heard(frame)?;
-        Self::framed(&heard.into_iter().collect::<Vec<_>>())
+        Self::framed(self.heard(frame)?.as_slice())
     }
 
     /// The answers to a send request: its response, the telegram sent told

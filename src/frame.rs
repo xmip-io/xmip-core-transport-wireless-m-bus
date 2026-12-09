@@ -174,9 +174,11 @@ fn checked(block: &[u8]) -> Result<&[u8]> {
 #[must_use]
 pub fn label(address: &[u8; 8]) -> String {
     let code = u16::from_le_bytes([address[0], address[1]]);
+    // Five bits, so the low byte holds them whole.
+    let letter = |shift: u16| ((code >> shift) & 0x1f).to_le_bytes()[0] + 64;
     let letters: String = [10, 5, 0]
         .into_iter()
-        .map(|shift| char::from(u8::try_from((code >> shift) & 0x1f).unwrap_or(0) + 64))
+        .map(|shift| char::from(letter(shift)))
         .collect();
     let bcd: Vec<u8> = address[2..6].iter().rev().copied().collect();
     format!("{letters}-{}", hex::encode(&bcd))
