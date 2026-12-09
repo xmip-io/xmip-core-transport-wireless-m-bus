@@ -56,10 +56,10 @@ impl Frame {
     /// # Errors
     /// More than [`MAX_DATA`] bytes of data.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        let mut first = vec![self.length()?, self.control];
-        first.extend_from_slice(&self.address);
-        let mut out = first.clone();
-        out.extend_from_slice(&CRC_16_EN_13757.checksum(&first).to_be_bytes());
+        let mut out = vec![self.length()?, self.control];
+        out.extend_from_slice(&self.address);
+        let first = CRC_16_EN_13757.checksum(&out).to_be_bytes();
+        out.extend_from_slice(&first);
         let mut rest = vec![self.ci];
         rest.extend_from_slice(&self.data);
         for block in rest.chunks(BLOCK) {
@@ -75,34 +75,37 @@ impl Frame {
     /// Too short for its first block, a length that does not match, or a
     /// CRC that does not.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let (first, rest) = bytes
-            .split_at_checked(12)
-            .ok_or_else(|| protocol_error("a frame shorter than its first block"))?;
-        checked(first)?;
-        let length = usize::from(first[0]);
-        if length < 10 {
-            return Err(protocol_error("a length shorter than the first block"));
-        }
-        let mut body = Vec::with_capacity(length - 9);
-        let mut rest = rest;
-        while body.len() < length - 9 {
-            let want = (length - 9 - body.len()).min(BLOCK);
-            let (block, after) = rest
-                .split_at_checked(want + 2)
-                .ok_or_else(|| protocol_error("a frame cut short inside a block"))?;
-            body.extend_from_slice(checked(block)?);
+        let short = || protocol_error("a frame shorter than its first block");
+        let (first, rest) = bytes.split_first_chunk::<10>().ok_or_else(short)?;
+        let (sum, mut rest) = rest.split_first_chunk::<2>().ok_or_else(short)?;
+        checked(first, *sum)?;
+        let [length, control, address @ ..] = first;
+        // The length counts the first block's nine bytes past itself, then
+        // the control information and the data.
+        let wanted = usize::from(*length)
+            .checked_sub(9)
+            .filter(|wanted| *wanted > 0)
+            .ok_or_else(|| protocol_error("a length shorter than the first block"))?;
+        let mut body = Vec::with_capacity(wanted);
+        while let Some(left) = wanted.checked_sub(body.len()).filter(|left| *left > 0) {
+            let cut = || protocol_error("a frame cut short inside a block");
+            let (block, after) = rest.split_at_checked(left.min(BLOCK)).ok_or_else(cut)?;
+            let (sum, after) = after.split_first_chunk::<2>().ok_or_else(cut)?;
+            checked(block, *sum)?;
+            body.extend_from_slice(block);
             rest = after;
         }
         if !rest.is_empty() {
             return Err(protocol_error("bytes after the last block"));
         }
-        let mut address = [0u8; 8];
-        address.copy_from_slice(&first[2..10]);
+        let Some((ci, data)) = body.split_first() else {
+            return Err(protocol_error("a frame with no control information"));
+        };
         Ok(Self {
-            control: first[1],
-            address,
-            ci: body[0],
-            data: body[1..].to_vec(),
+            control: *control,
+            address: *address,
+            ci: *ci,
+            data: data.to_vec(),
         })
     }
 
@@ -128,65 +131,72 @@ impl Frame {
         let Some((&length, rest)) = bytes.split_first() else {
             return Err(protocol_error("a plain frame with no length"));
         };
-        if usize::from(length) != rest.len() || rest.len() < 10 {
-            return Err(protocol_error(format!(
+        let refused = || {
+            protocol_error(format!(
                 "a plain frame's length of {length} over {} bytes",
                 rest.len()
-            )));
+            ))
+        };
+        if usize::from(length) != rest.len() {
+            return Err(refused());
         }
-        let mut address = [0u8; 8];
-        address.copy_from_slice(&rest[1..9]);
+        let ([control, address @ .., ci], data) =
+            rest.split_first_chunk::<10>().ok_or_else(refused)?;
         Ok(Self {
-            control: rest[0],
-            address,
-            ci: rest[9],
-            data: rest[10..].to_vec(),
+            control: *control,
+            address: *address,
+            ci: *ci,
+            data: data.to_vec(),
         })
     }
 
     /// The length field: everything from the control field to the end of
-    /// the data, no CRC.
+    /// the data, no CRC — control, manufacturer, address and control
+    /// information, then the data.
     fn length(&self) -> Result<u8> {
-        if self.data.len() > MAX_DATA {
-            return Err(protocol_error(format!(
-                "{} bytes of user data is over a wireless frame's {MAX_DATA}",
-                self.data.len()
-            )));
-        }
-        u8::try_from(10 + self.data.len()).map_err(|_| protocol_error("a frame over its length"))
+        self.data
+            .len()
+            .checked_add(10)
+            .and_then(|counted| u8::try_from(counted).ok())
+            .ok_or_else(|| {
+                protocol_error(format!(
+                    "{} bytes of user data is over a wireless frame's {MAX_DATA}",
+                    self.data.len()
+                ))
+            })
     }
 }
 
-/// `block` without its two CRC bytes, once they check.
-fn checked(block: &[u8]) -> Result<&[u8]> {
-    let (data, sum) = block
-        .split_at_checked(block.len().saturating_sub(2))
-        .ok_or_else(|| protocol_error("a block with no CRC"))?;
+/// Whether a block's two CRC bytes, `sum`, check over its `data`.
+fn checked(data: &[u8], sum: [u8; 2]) -> Result<()> {
     if CRC_16_EN_13757.checksum(data).to_be_bytes() != sum {
         return Err(protocol_error("a block whose CRC does not check"));
     }
-    Ok(data)
+    Ok(())
 }
 
 /// `<manufacturer>-<ident>` for a link address, as a Location names the
 /// meter: the three letters unpacked from five bits each, the eight
 /// digits unpacked from BCD.
 #[must_use]
-pub fn label(address: &[u8; 8]) -> String {
-    let code = u16::from_le_bytes([address[0], address[1]]);
-    // Five bits, so the low byte holds them whole.
-    let letter = |shift: u16| ((code >> shift) & 0x1f).to_le_bytes()[0] + 64;
+pub fn label(address: [u8; 8]) -> String {
+    let [m0, m1, ident @ .., _, _] = address;
+    let code = u16::from_le_bytes([m0, m1]);
+    // Five bits, so the low byte holds them whole, and the letter is 64
+    // above them.
+    let letter = |shift: u16| ((code >> shift) & 0x1f).to_le_bytes()[0] | 0x40;
     let letters: String = [10, 5, 0]
         .into_iter()
         .map(|shift| char::from(letter(shift)))
         .collect();
-    let bcd: Vec<u8> = address[2..6].iter().rev().copied().collect();
+    let bcd: Vec<u8> = ident.into_iter().rev().collect();
     format!("{letters}-{}", hex::encode(&bcd))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     const ADDRESS: [u8; 8] = [0xb0, 0x61, 0x78, 0x56, 0x34, 0x12, 1, 7];
 
@@ -225,13 +235,13 @@ mod tests {
             Frame::decode(&full.encode().expect("encode")).expect("decode"),
             full
         );
-        assert!(
+        assert_matches!(
             Frame {
                 data: vec![9; MAX_DATA + 1],
                 ..full
             }
-            .encode()
-            .is_err()
+            .encode(),
+            Err(_)
         );
     }
 
@@ -246,22 +256,24 @@ mod tests {
         let good = frame.encode().expect("encode");
         let mut first_block = good.clone();
         first_block[3] ^= 0x01;
-        assert!(Frame::decode(&first_block).is_err(), "the first CRC");
+        assert_matches!(Frame::decode(&first_block), Err(_), "the first CRC");
         let mut second_block = good.clone();
         second_block[14] ^= 0x01;
-        assert!(Frame::decode(&second_block).is_err(), "the second CRC");
-        assert!(Frame::decode(&good[..12]).is_err(), "cut short");
+        assert_matches!(Frame::decode(&second_block), Err(_), "the second CRC");
+        assert_matches!(Frame::decode(&good[..12]), Err(_), "cut short");
         let mut trailing = good.clone();
         trailing.push(0);
-        assert!(
-            Frame::decode(&trailing).is_err(),
+        assert_matches!(
+            Frame::decode(&trailing),
+            Err(_),
             "bytes after the last block"
         );
-        assert!(Frame::decode(&[0; 5]).is_err(), "shorter than a block");
+        assert_matches!(Frame::decode(&[0; 5]), Err(_), "shorter than a block");
         let mut short_length = good;
         short_length[0] = 9;
-        assert!(
-            Frame::decode(&short_length).is_err(),
+        assert_matches!(
+            Frame::decode(&short_length),
+            Err(_),
             "the CRC catches the length"
         );
     }
@@ -288,17 +300,18 @@ mod tests {
             [RSP_UD, 0xb0, 0x61, 0x78, 0x56, 0x34, 0x12, 1, 7, 0x7a]
         );
         assert_eq!(Frame::from_plain(&plain).expect("read back"), frame);
-        assert!(
-            Frame::from_plain(&plain[..50]).is_err(),
+        assert_matches!(
+            Frame::from_plain(&plain[..50]),
+            Err(_),
             "a length longer than the frame"
         );
-        assert!(Frame::from_plain(&[0]).is_err(), "no header");
-        assert!(Frame::from_plain(&[]).is_err(), "nothing");
+        assert_matches!(Frame::from_plain(&[0]), Err(_), "no header");
+        assert_matches!(Frame::from_plain(&[]), Err(_), "nothing");
     }
 
     #[test]
     fn a_link_address_reads_back_as_the_meter_label() {
-        assert_eq!(label(&ADDRESS), "XMP-12345678");
-        assert_eq!(label(&[0x41, 0x04, 0x01, 0, 0, 0, 0, 0]), "ABA-00000001");
+        assert_eq!(label(ADDRESS), "XMP-12345678");
+        assert_eq!(label([0x41, 0x04, 0x01, 0, 0, 0, 0, 0]), "ABA-00000001");
     }
 }

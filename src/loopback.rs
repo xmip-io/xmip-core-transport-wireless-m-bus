@@ -149,7 +149,7 @@ impl Loopback for WirelessMBusTransport {
     /// back.
     fn far_end(&self) -> Result<Box<dyn FarEnd>> {
         let device = self.clone();
-        Ok(Box::new(Held::new(self.origin(&self.address), move || {
+        Ok(Box::new(Held::new(self.origin(self.address), move || {
             device.read_stream()
         })))
     }
@@ -171,6 +171,7 @@ impl Loopback for WirelessMBusTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use transport::payload::edge_payloads;
 
     #[test]
@@ -186,11 +187,8 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(
-            loopback.ceiling().is_none(),
-            "as many telegrams as it takes"
-        );
-        assert!(loopback.refuses(b"x").is_none());
+        assert_matches!(loopback.ceiling(), None, "as many telegrams as it takes");
+        assert_matches!(loopback.refuses(b"x"), None);
     }
 
     #[test]
@@ -256,6 +254,6 @@ mod tests {
             data: vec![],
         };
         radio.queue(unasked.encode().expect("encode"));
-        assert!(elsewhere.listen().is_err(), "no short header is no data");
+        assert_matches!(elsewhere.listen(), Err(_), "no short header is no data");
     }
 }

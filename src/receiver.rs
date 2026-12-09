@@ -68,6 +68,11 @@ impl Receiver {
 
     /// `request` asked of the stick and its response, the port held until
     /// it came; every telegram heard meanwhile kept.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the port is held from the request until its answer, so no other exchange reads \
+                  the answer"
+    )]
     fn asked(&self, request: &Message) -> Result<Message> {
         let mut held = self.port.exchanging();
         held.transmit(&Framing::Slip, &request.encode()?)?;
@@ -263,7 +268,8 @@ mod tests {
 
     impl Read for OnThePort {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            match self.to_host.locked().read(buf)? {
+            let read = self.to_host.locked().read(buf)?;
+            match read {
                 0 => Err(ErrorKind::TimedOut.into()),
                 read => Ok(read),
             }

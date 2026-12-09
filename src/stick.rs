@@ -130,10 +130,14 @@ impl Stick {
 
     /// The option bits of the active configuration.
     fn options(&self) -> u16 {
-        match self.configuration.locked().as_slice() {
-            [_, low, high, ..] => u16::from_le_bytes([*low, *high]),
-            _ => 0,
-        }
+        // The guard ends with the statement, not with a match on it.
+        let bits = self
+            .configuration
+            .locked()
+            .get(1..3)
+            .and_then(<[u8]>::as_array::<2>)
+            .copied();
+        bits.map_or(0, u16::from_le_bytes)
     }
 
     /// `messages` on the line, each a SLIP frame; `None` where there are

@@ -1,4 +1,10 @@
 #![forbid(unsafe_code)]
+// Bytes off the wire are a Party's: arithmetic on them is checked, and every
+// index into them is a `get`. A test indexes the bytes it built itself.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! Streams that cross the air as wireless M-Bus telegrams, the records
 //! and the meter of wired M-Bus under the frame of EN 13757-4.
@@ -135,7 +141,7 @@ impl WirelessMBusTransport {
 
     /// `wmbus://<air>/<manufacturer>-<ident>`.
     #[must_use]
-    pub fn origin(&self, address: &[u8; 8]) -> String {
+    pub fn origin(&self, address: [u8; 8]) -> String {
         format!("wmbus://{}/{}", self.air.name(), frame::label(address))
     }
 
@@ -192,8 +198,8 @@ impl WirelessMBusTransport {
             let (chunk, more) = records_of(&answer, RSP_UD)?;
             bytes.extend_from_slice(&chunk);
             if !more {
-                return Ok(Taken::new(self.origin(&answer.address), bytes)
-                    .observing(M_BUS_IDENTIFICATION_NUMBER, frame::label(&answer.address)));
+                return Ok(Taken::new(self.origin(answer.address), bytes)
+                    .observing(M_BUS_IDENTIFICATION_NUMBER, frame::label(answer.address)));
             }
         }
     }
@@ -210,11 +216,8 @@ impl WirelessMBusTransport {
         loop {
             let Some(heard) = self.air.receive(self.timeout)? else {
                 return Ok(from.map(|address| {
-                    Taken::new(
-                        format!("{}?unsolicited=true", self.origin(&address)),
-                        std::mem::take(&mut bytes),
-                    )
-                    .observing(M_BUS_IDENTIFICATION_NUMBER, frame::label(&address))
+                    Taken::new(self.unsolicited(address), std::mem::take(&mut bytes))
+                        .observing(M_BUS_IDENTIFICATION_NUMBER, frame::label(address))
                 }));
             };
             let frame = Frame::decode(&heard)?;
@@ -223,14 +226,18 @@ impl WirelessMBusTransport {
             from = Some(frame.address);
             if !more {
                 return Ok(Some(
-                    Taken::new(
-                        format!("{}?unsolicited=true", self.origin(&frame.address)),
-                        bytes,
-                    )
-                    .observing(M_BUS_IDENTIFICATION_NUMBER, frame::label(&frame.address)),
+                    Taken::new(self.unsolicited(frame.address), bytes)
+                        .observing(M_BUS_IDENTIFICATION_NUMBER, frame::label(frame.address)),
                 ));
             }
         }
+    }
+
+    /// The origin of what the meter at `address` sent unasked.
+    fn unsolicited(&self, address: [u8; 8]) -> String {
+        let mut origin = self.origin(address);
+        origin.push_str("?unsolicited=true");
+        origin
     }
 }
 
@@ -326,20 +333,20 @@ impl Configured for WirelessMBusTransport {
     /// `/dev/ttyUSB0` or `COM3`, or `loopback`, a meter on an in-process
     /// radio.
     fn configured(address: &str, settings: &Read) -> Result<Self> {
-        let manufacturer: [u8; 3] = settings
+        let manufacturer = settings
             .text("manufacturer")
             .as_bytes()
-            .try_into()
-            .ok()
-            .filter(|letters: &[u8; 3]| letters.iter().all(u8::is_ascii_uppercase))
+            .as_array::<3>()
+            .copied()
+            .filter(|letters| letters.iter().all(u8::is_ascii_uppercase))
             .ok_or_else(|| protocol_error("a manufacturer that is not three capital letters"))?;
         let byte = |name| {
             u8::try_from(settings.integer(name))
-                .map_err(|_| protocol_error(format!("a {name} over 255")))
+                .map_err(|error| protocol_error(format!("a {name} over 255: {error}")))
         };
         let identity = Identity {
             ident: u32::try_from(settings.integer("ident"))
-                .map_err(|_| protocol_error("an ident over eight digits"))?,
+                .map_err(|error| protocol_error(format!("an ident over eight digits: {error}")))?,
             manufacturer,
             version: byte("version")?,
             medium: byte("medium")?,
@@ -348,8 +355,9 @@ impl Configured for WirelessMBusTransport {
         let air: Arc<dyn Line> = match address {
             "loopback" => Arc::new(loopback::LoopbackRadio::new(Meter::new(identity))),
             port => {
-                let power = i8::try_from(settings.integer("power"))
-                    .map_err(|_| protocol_error("a power outside a byte's range"))?;
+                let power = i8::try_from(settings.integer("power")).map_err(|error| {
+                    protocol_error(format!("a power outside a byte's range: {error}"))
+                })?;
                 let mode = Mode::named(settings.text("mode"))?;
                 Arc::new(Receiver::on(port, link, mode, power))
             }
@@ -362,6 +370,7 @@ impl Configured for WirelessMBusTransport {
 mod tests {
     use super::*;
     use crate::loopback::LoopbackRadio;
+    use std::assert_matches;
     use xcore::settings::{Applies, Given};
 
     #[test]
@@ -380,7 +389,10 @@ mod tests {
         assert_eq!(built.address, identity().link_address());
         assert_eq!(built.timeout, TIMEOUT);
         given[0].1 = Given::Text("abc".to_string());
-        assert!(WirelessMBusTransport::open("loopback", Applies::Send, &given).is_err());
+        assert_matches!(
+            WirelessMBusTransport::open("loopback", Applies::Send, &given),
+            Err(_)
+        );
         let Err(refused) = WirelessMBusTransport::open("loopback", Applies::Receive, &given[..2])
         else {
             panic!("version and medium are required");
@@ -401,20 +413,22 @@ mod tests {
         let built =
             WirelessMBusTransport::open("wmbus://COM3", Applies::Send, &given).expect("built");
         assert_eq!(built.air.name(), "COM3");
-        assert_eq!(built.origin(&built.address), "wmbus://COM3/ABC-00000001");
+        assert_eq!(built.origin(built.address), "wmbus://COM3/ABC-00000001");
         let read = WirelessMBusTransport::SETTINGS
             .read(Applies::Send, &given)
             .expect("read");
         assert_eq!((read.text("mode"), read.integer("power")), ("t", 10));
         given.push(("mode".to_string(), Given::Text("x".to_string())));
-        assert!(
-            WirelessMBusTransport::open("COM3", Applies::Send, &given).is_err(),
+        assert_matches!(
+            WirelessMBusTransport::open("COM3", Applies::Send, &given),
+            Err(_),
             "no mode"
         );
         given.pop();
         given.push(("power".to_string(), Given::Integer(14)));
-        assert!(
-            WirelessMBusTransport::open("COM3", Applies::Send, &given).is_err(),
+        assert_matches!(
+            WirelessMBusTransport::open("COM3", Applies::Send, &given),
+            Err(_),
             "too loud"
         );
     }
@@ -438,10 +452,10 @@ mod tests {
         assert!(device.claims().is_none());
         assert!(device.directions().receives() && device.directions().sends());
         assert_eq!(
-            device.origin(&device.address),
+            device.origin(device.address),
             "wmbus://loopback/ABC-00000001"
         );
-        assert!(device.listen().expect("quiet").is_none());
+        assert_matches!(device.listen().expect("quiet"), None);
     }
 
     #[test]
@@ -453,8 +467,9 @@ mod tests {
             data: vec![1, 0, 0, 0],
         };
         acknowledged(&frame).expect("an acknowledgement");
-        assert!(
-            records_of(&frame, RSP_UD).is_err(),
+        assert_matches!(
+            records_of(&frame, RSP_UD),
+            Err(_),
             "an acknowledgement is no data"
         );
         let data = Frame {
@@ -462,7 +477,7 @@ mod tests {
             ci: CI_DATA_SEND,
             ..frame
         };
-        assert!(records_of(&data, RSP_UD).is_err(), "no short header");
-        assert!(acknowledged(&data).is_err(), "data is no acknowledgement");
+        assert_matches!(records_of(&data, RSP_UD), Err(_), "no short header");
+        assert_matches!(acknowledged(&data), Err(_), "data is no acknowledgement");
     }
 }
