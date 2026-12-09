@@ -351,26 +351,25 @@ impl Configured for WirelessMBusTransport {
 mod tests {
     use super::*;
     use crate::loopback::LoopbackRadio;
-    use xcore::settings::{Applies, Given};
+    use xcore::settings::{Applies, Given, given};
 
     #[test]
     fn wireless_m_bus_declares_its_settings_and_reads_through_them() {
-        assert_eq!(
-            WirelessMBusTransport::SETTINGS.problems(),
-            Vec::<String>::new()
-        );
-        let mut given = vec![
-            ("manufacturer".to_string(), Given::Text("ABC".to_string())),
+        WirelessMBusTransport::SETTINGS.assert_sound();
+        let mut settings = vec![
+            given("manufacturer", "ABC"),
             ("ident".to_string(), Given::Integer(1)),
             ("version".to_string(), Given::Integer(0)),
             ("medium".to_string(), Given::Integer(3)),
         ];
-        let built = WirelessMBusTransport::open("loopback", Applies::Send, &given).expect("built");
+        let built =
+            WirelessMBusTransport::open("loopback", Applies::Send, &settings).expect("built");
         assert_eq!(built.address, identity().link_address());
         assert_eq!(built.timeout, TIMEOUT);
-        given[0].1 = Given::Text("abc".to_string());
-        assert!(WirelessMBusTransport::open("loopback", Applies::Send, &given).is_err());
-        let Err(refused) = WirelessMBusTransport::open("loopback", Applies::Receive, &given[..2])
+        settings[0] = given("manufacturer", "abc");
+        assert!(WirelessMBusTransport::open("loopback", Applies::Send, &settings).is_err());
+        let Err(refused) =
+            WirelessMBusTransport::open("loopback", Applies::Receive, &settings[..2])
         else {
             panic!("version and medium are required");
         };
@@ -381,29 +380,29 @@ mod tests {
     /// mode and power the Location's or the declaration's.
     #[test]
     fn a_location_on_a_port_reaches_a_receiver_stick_on_it() {
-        let mut given = vec![
-            ("manufacturer".to_string(), Given::Text("ABC".to_string())),
+        let mut settings = vec![
+            given("manufacturer", "ABC"),
             ("ident".to_string(), Given::Integer(1)),
             ("version".to_string(), Given::Integer(0)),
             ("medium".to_string(), Given::Integer(3)),
         ];
         let built =
-            WirelessMBusTransport::open("wmbus://COM3", Applies::Send, &given).expect("built");
+            WirelessMBusTransport::open("wmbus://COM3", Applies::Send, &settings).expect("built");
         assert_eq!(built.air.name(), "COM3");
         assert_eq!(built.origin(&built.address), "wmbus://COM3/ABC-00000001");
         let read = WirelessMBusTransport::SETTINGS
-            .read(Applies::Send, &given)
+            .read(Applies::Send, &settings)
             .expect("read");
         assert_eq!((read.text("mode"), read.integer("power")), ("t", 10));
-        given.push(("mode".to_string(), Given::Text("x".to_string())));
+        settings.push(given("mode", "x"));
         assert!(
-            WirelessMBusTransport::open("COM3", Applies::Send, &given).is_err(),
+            WirelessMBusTransport::open("COM3", Applies::Send, &settings).is_err(),
             "no mode"
         );
-        given.pop();
-        given.push(("power".to_string(), Given::Integer(14)));
+        settings.pop();
+        settings.push(("power".to_string(), Given::Integer(14)));
         assert!(
-            WirelessMBusTransport::open("COM3", Applies::Send, &given).is_err(),
+            WirelessMBusTransport::open("COM3", Applies::Send, &settings).is_err(),
             "too loud"
         );
     }
