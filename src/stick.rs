@@ -145,7 +145,7 @@ impl Stick {
     fn framed(messages: &[Message]) -> Result<Option<Vec<u8>>> {
         let mut line = Vec::new();
         for message in messages {
-            line.extend(Framing::Slip.frame(&message.encode()?)?);
+            line.extend_from_slice(&Framing::Slip.frame(&message.encode()?)?);
         }
         Ok(Some(line).filter(|line| !line.is_empty()))
     }

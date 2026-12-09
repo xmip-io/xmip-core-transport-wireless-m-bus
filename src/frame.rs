@@ -13,8 +13,9 @@
 //! them on what it sends, so its host hands it and is handed the frame
 //! plain ([`Frame::plain`]): the same fields, the same length, no CRC.
 
+use std::fmt;
+
 use codec::crc::CRC_16_EN_13757;
-use codec::hex;
 use transport::error::{Result, protocol_error};
 
 /// The meter sends, expecting no reply.
@@ -180,17 +181,25 @@ fn checked(data: &[u8], sum: [u8; 2]) -> Result<()> {
 /// digits unpacked from BCD.
 #[must_use]
 pub fn label(address: [u8; 8]) -> String {
-    let [m0, m1, ident @ .., _, _] = address;
-    let code = u16::from_le_bytes([m0, m1]);
-    // Five bits, so the low byte holds them whole, and the letter is 64
-    // above them.
-    let letter = |shift: u16| ((code >> shift) & 0x1f).to_le_bytes()[0] | 0x40;
-    let letters: String = [10, 5, 0]
-        .into_iter()
-        .map(|shift| char::from(letter(shift)))
-        .collect();
-    let bcd: Vec<u8> = ident.into_iter().rev().collect();
-    format!("{letters}-{}", hex::encode(&bcd))
+    Label(address).to_string()
+}
+
+/// A link address shown as its meter's [`label`], written where it is
+/// shown.
+#[derive(Clone, Copy, Debug)]
+pub struct Label(pub [u8; 8]);
+
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [m0, m1, ident @ .., _, _] = self.0;
+        let code = u16::from_le_bytes([m0, m1]);
+        // Five bits, so the low byte holds them whole, and the letter is 64
+        // above them.
+        let letter = |shift: u16| char::from(((code >> shift) & 0x1f).to_le_bytes()[0] | 0x40);
+        // The BCD, its last byte first, as hexadecimal digits are its digits.
+        let digits = u32::from_le_bytes(ident);
+        write!(f, "{}{}{}-{digits:08x}", letter(10), letter(5), letter(0))
+    }
 }
 
 #[cfg(test)]

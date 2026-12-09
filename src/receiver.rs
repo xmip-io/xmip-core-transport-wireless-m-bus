@@ -200,8 +200,10 @@ impl Line for Receiver {
         heard.listen_for(self.meter);
         Some(Arc::new(Self {
             port,
+            meter: self.meter,
+            mode: self.mode,
+            power: self.power,
             heard,
-            ..self.clone()
         }))
     }
 }

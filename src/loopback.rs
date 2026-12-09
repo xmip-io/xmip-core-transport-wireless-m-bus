@@ -58,7 +58,7 @@ impl LoopbackRadio {
         loop {
             let data = self.meter.give(ANSWER_ROOM)?;
             let more = data.last() == Some(&m_bus::record::MORE_FOLLOW);
-            self.queue(self.meter_frame(crate::frame::SND_NR, data)?);
+            self.queue(self.meter_frame(crate::frame::SND_NR, &data)?);
             if !more {
                 return Ok(());
             }
@@ -66,14 +66,13 @@ impl LoopbackRadio {
     }
 
     /// A frame from the meter: its address, the short header, then `data`.
-    fn meter_frame(&self, control: u8, data: Vec<u8>) -> Result<Vec<u8>> {
-        let mut body = Identity::short_header(self.meter.next_access()).to_vec();
-        body.extend(data);
+    fn meter_frame(&self, control: u8, data: &[u8]) -> Result<Vec<u8>> {
+        let header = Identity::short_header(self.meter.next_access());
         Frame {
             control,
             address: self.meter.identity().link_address(),
             ci: CI_VARIABLE_SHORT,
-            data: body,
+            data: [&header[..], data].concat(),
         }
         .encode()
     }
@@ -87,15 +86,15 @@ impl LoopbackRadio {
         match (frame.control, frame.ci) {
             (SND_NKE, _) => {
                 self.meter.reset();
-                Ok(Some(self.meter_frame(ACK, Vec::new())?))
+                Ok(Some(self.meter_frame(ACK, &[])?))
             }
             (SND_UD, CI_DATA_SEND) => {
                 self.meter.take(&frame.data)?;
-                Ok(Some(self.meter_frame(ACK, Vec::new())?))
+                Ok(Some(self.meter_frame(ACK, &[])?))
             }
             (REQ_UD2, _) => {
                 let data = self.meter.give(ANSWER_ROOM)?;
-                Ok(Some(self.meter_frame(RSP_UD, data)?))
+                Ok(Some(self.meter_frame(RSP_UD, &data)?))
             }
             _ => Ok(None),
         }

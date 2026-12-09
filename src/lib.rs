@@ -142,7 +142,7 @@ impl WirelessMBusTransport {
     /// `wmbus://<air>/<manufacturer>-<ident>`.
     #[must_use]
     pub fn origin(&self, address: [u8; 8]) -> String {
-        format!("wmbus://{}/{}", self.air.name(), frame::label(address))
+        format!("wmbus://{}/{}", self.air.name(), frame::Label(address))
     }
 
     /// Transmit `control` with `ci` and `data` to the meter, and take its
@@ -195,9 +195,7 @@ impl WirelessMBusTransport {
         let mut bytes = Vec::new();
         loop {
             let answer = self.exchange(REQ_UD2, CI_DATA_SEND, Vec::new())?;
-            let (chunk, more) = records_of(&answer, RSP_UD)?;
-            bytes.extend_from_slice(&chunk);
-            if !more {
+            if !records_of(&answer, RSP_UD, &mut bytes)? {
                 return Ok(Taken::new(self.origin(answer.address), bytes)
                     .observing(M_BUS_IDENTIFICATION_NUMBER, frame::label(answer.address)));
             }
@@ -221,8 +219,7 @@ impl WirelessMBusTransport {
                 }));
             };
             let frame = Frame::decode(&heard)?;
-            let (chunk, more) = records_of(&frame, SND_NR)?;
-            bytes.extend_from_slice(&chunk);
+            let more = records_of(&frame, SND_NR, &mut bytes)?;
             from = Some(frame.address);
             if !more {
                 return Ok(Some(
@@ -242,16 +239,16 @@ impl WirelessMBusTransport {
 }
 
 /// The records a meter's frame carries past its short header, if it is
-/// `control`.
+/// `control`, appended to `bytes`; whether more follow.
 #[cfg(feature = "default")]
-fn records_of(frame: &Frame, control: u8) -> Result<(Vec<u8>, bool)> {
+fn records_of(frame: &Frame, control: u8, bytes: &mut Vec<u8>) -> Result<bool> {
     if frame.control != control || frame.ci != CI_VARIABLE_SHORT {
         return Err(protocol_error(format!(
             "control {:#04x} with information {:#04x} is not the meter's data",
             frame.control, frame.ci
         )));
     }
-    record::unpack(frame.data.get(4..).unwrap_or(&[]))
+    record::unpack(frame.data.get(4..).unwrap_or(&[]), bytes)
 }
 
 #[cfg(feature = "default")]
@@ -467,8 +464,9 @@ mod tests {
             data: vec![1, 0, 0, 0],
         };
         acknowledged(&frame).expect("an acknowledgement");
+        let mut bytes = Vec::new();
         assert_matches!(
-            records_of(&frame, RSP_UD),
+            records_of(&frame, RSP_UD, &mut bytes),
             Err(_),
             "an acknowledgement is no data"
         );
@@ -477,7 +475,11 @@ mod tests {
             ci: CI_DATA_SEND,
             ..frame
         };
-        assert_matches!(records_of(&data, RSP_UD), Err(_), "no short header");
+        assert_matches!(
+            records_of(&data, RSP_UD, &mut bytes),
+            Err(_),
+            "no short header"
+        );
         assert_matches!(acknowledged(&data), Err(_), "data is no acknowledgement");
     }
 }
