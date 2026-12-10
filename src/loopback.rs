@@ -28,6 +28,7 @@ use crate::frame::{ACK, BROADCAST, Frame, REQ_UD2, RSP_UD, SND_NKE, SND_UD};
 use crate::{ANSWER_ROOM, WirelessMBusTransport};
 
 /// A meter listening on an in-process radio.
+#[derive(Debug)]
 pub struct LoopbackRadio {
     meter: Arc<Meter>,
     to_device: Mutex<VecDeque<Vec<u8>>>,
@@ -57,7 +58,7 @@ impl LoopbackRadio {
         loop {
             let data = self.meter.give(ANSWER_ROOM)?;
             let more = data.last() == Some(&m_bus::record::MORE_FOLLOW);
-            self.queue(self.meter_frame(crate::frame::SND_NR, data)?);
+            self.queue(self.meter_frame(crate::frame::SND_NR, &data)?);
             if !more {
                 return Ok(());
             }
@@ -65,14 +66,13 @@ impl LoopbackRadio {
     }
 
     /// A frame from the meter: its address, the short header, then `data`.
-    fn meter_frame(&self, control: u8, data: Vec<u8>) -> Result<Vec<u8>> {
-        let mut body = Identity::short_header(self.meter.next_access()).to_vec();
-        body.extend(data);
+    fn meter_frame(&self, control: u8, data: &[u8]) -> Result<Vec<u8>> {
+        let header = Identity::short_header(self.meter.next_access());
         Frame {
             control,
             address: self.meter.identity().link_address(),
             ci: CI_VARIABLE_SHORT,
-            data: body,
+            data: [&header[..], data].concat(),
         }
         .encode()
     }
@@ -86,15 +86,15 @@ impl LoopbackRadio {
         match (frame.control, frame.ci) {
             (SND_NKE, _) => {
                 self.meter.reset();
-                Ok(Some(self.meter_frame(ACK, Vec::new())?))
+                Ok(Some(self.meter_frame(ACK, &[])?))
             }
             (SND_UD, CI_DATA_SEND) => {
                 self.meter.take(&frame.data)?;
-                Ok(Some(self.meter_frame(ACK, Vec::new())?))
+                Ok(Some(self.meter_frame(ACK, &[])?))
             }
             (REQ_UD2, _) => {
                 let data = self.meter.give(ANSWER_ROOM)?;
-                Ok(Some(self.meter_frame(RSP_UD, data)?))
+                Ok(Some(self.meter_frame(RSP_UD, &data)?))
             }
             _ => Ok(None),
         }
@@ -148,7 +148,7 @@ impl Loopback for WirelessMBusTransport {
     /// back.
     fn far_end(&self) -> Result<Box<dyn FarEnd>> {
         let device = self.clone();
-        Ok(Box::new(Held::new(self.origin(&self.address), move || {
+        Ok(Box::new(Held::new(self.origin(self.address), move || {
             device.read_stream()
         })))
     }
@@ -170,6 +170,7 @@ impl Loopback for WirelessMBusTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use transport::payload::edge_payloads;
 
     #[test]
@@ -185,11 +186,8 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(
-            loopback.ceiling().is_none(),
-            "as many telegrams as it takes"
-        );
-        assert!(loopback.refuses(b"x").is_none());
+        assert_matches!(loopback.ceiling(), None, "as many telegrams as it takes");
+        assert_matches!(loopback.refuses(b"x"), None);
     }
 
     #[test]
@@ -255,6 +253,6 @@ mod tests {
             data: vec![],
         };
         radio.queue(unasked.encode().expect("encode"));
-        assert!(elsewhere.listen().is_err(), "no short header is no data");
+        assert_matches!(elsewhere.listen(), Err(_), "no short header is no data");
     }
 }

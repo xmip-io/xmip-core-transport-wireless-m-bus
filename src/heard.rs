@@ -15,6 +15,7 @@
 //! it, so the stick is set once for all of them.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::mem::DropGuard;
 use std::sync::Mutex;
 use std::time::Duration;
 use xcore::lock::Locked;
@@ -28,14 +29,14 @@ use crate::frame::BROADCAST;
 const KEPT: usize = 16;
 
 /// What one stick heard, and who reads its port.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Heard {
     kept: Mutex<Kept>,
     /// Told when a telegram is kept and when a receive lets the port go.
     told: Wake,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Kept {
     /// The telegrams heard and not yet taken, as the air carries them, by
     /// the meter that sent them, for each meter a Location listens for.
@@ -47,6 +48,7 @@ struct Kept {
 }
 
 /// What a receive does next.
+#[derive(Debug)]
 pub(crate) enum Next<'a> {
     /// Takes this telegram of its meter's.
     Heard(Vec<u8>),
@@ -56,17 +58,17 @@ pub(crate) enum Next<'a> {
     Quiet,
 }
 
-/// A receive's turn to read the port.
-pub(crate) struct Reading<'a>(&'a Heard);
-
-impl Drop for Reading<'_> {
-    fn drop(&mut self) {
-        self.0.kept.locked().reading = false;
-        self.0.told.notify_all();
-    }
-}
+/// A receive's turn to read the port, let go (`Heard::let_go`) as it is
+/// dropped.
+pub(crate) type Reading<'a> = DropGuard<&'a Heard, fn(&'a Heard)>;
 
 impl Heard {
+    /// The port's reading let go, and every receive waiting for it told.
+    fn let_go(heard: &Self) {
+        heard.kept.locked().reading = false;
+        heard.told.notify_all();
+    }
+
     /// A Location listens for `meter`'s telegrams.
     pub(crate) fn listen_for(&self, meter: [u8; 8]) {
         self.kept.locked().by_meter.entry(meter).or_default();
@@ -93,7 +95,8 @@ impl Heard {
     /// Every telegram kept of `meter`'s let go: what was heard before a
     /// request to it is no answer to the request.
     pub(crate) fn forget(&self, meter: [u8; 8]) {
-        if let Some(telegrams) = self.kept.locked().by_meter.get_mut(&meter) {
+        let mut kept = self.kept.locked();
+        if let Some(telegrams) = kept.by_meter.get_mut(&meter) {
             telegrams.clear();
         }
     }
@@ -104,12 +107,12 @@ impl Heard {
     /// wait ends holding the lock it decided under, so what ended it is
     /// still so.
     pub(crate) fn next(&self, meter: [u8; 8], left: Duration) -> Next<'_> {
-        let kept = self.kept.locked();
-        let (mut kept, ran_out) = self
-            .told
-            .wait_timeout_while(&self.kept, kept, left, |kept| {
-                kept.reading && kept.by_meter.get(&meter).is_none_or(VecDeque::is_empty)
-            });
+        let waiting = |kept: &mut Kept| {
+            kept.reading && kept.by_meter.get(&meter).is_none_or(VecDeque::is_empty)
+        };
+        let (mut kept, ran_out) =
+            self.told
+                .wait_timeout_while(&self.kept, self.kept.locked(), left, waiting);
         if let Some(frame) = kept.by_meter.get_mut(&meter).and_then(VecDeque::pop_front) {
             return Next::Heard(frame);
         }
@@ -117,7 +120,7 @@ impl Heard {
             return Next::Quiet;
         }
         kept.reading = true;
-        Next::Read(Reading(self))
+        Next::Read(DropGuard::new(self, Self::let_go))
     }
 
     /// The link mode the stick listens in, where it was set to.
@@ -134,6 +137,7 @@ impl Heard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     const METER: [u8; 8] = [1; 8];
     const OTHER: [u8; 8] = [2; 8];
@@ -144,19 +148,13 @@ mod tests {
         heard.listen_for(METER);
         heard.keep(OTHER, vec![2]);
         heard.keep(METER, vec![1]);
-        assert!(matches!(heard.next(METER, Duration::ZERO), Next::Heard(frame) if frame == [1]));
+        assert_matches!(heard.next(METER, Duration::ZERO), Next::Heard(frame) if frame == [1]);
         let Next::Read(turn) = heard.next(OTHER, Duration::ZERO) else {
             panic!("nobody listens for the other meter: nothing kept, the port free");
         };
-        assert!(
-            matches!(heard.next(METER, Duration::ZERO), Next::Quiet),
-            "one reads"
-        );
+        assert_matches!(heard.next(METER, Duration::ZERO), Next::Quiet, "one reads");
         drop(turn);
-        assert!(
-            matches!(heard.next(METER, Duration::ZERO), Next::Read(_)),
-            "let go"
-        );
+        assert_matches!(heard.next(METER, Duration::ZERO), Next::Read(_), "let go");
         for n in 0..=KEPT {
             heard.keep(METER, vec![u8::try_from(n).unwrap_or(0)]);
         }
@@ -165,8 +163,9 @@ mod tests {
         };
         assert_eq!(oldest, [1], "the oldest let go first");
         heard.forget(METER);
-        assert!(
-            matches!(heard.next(METER, Duration::ZERO), Next::Read(_)),
+        assert_matches!(
+            heard.next(METER, Duration::ZERO),
+            Next::Read(_),
             "forgotten"
         );
     }
@@ -178,8 +177,8 @@ mod tests {
         heard.listen_for(METER);
         heard.keep(OTHER, vec![2]);
         heard.keep(METER, vec![1]);
-        assert!(matches!(heard.next(BROADCAST, Duration::ZERO), Next::Heard(f) if f == [2]));
-        assert!(matches!(heard.next(METER, Duration::ZERO), Next::Heard(f) if f == [1]));
+        assert_matches!(heard.next(BROADCAST, Duration::ZERO), Next::Heard(f) if f == [2]);
+        assert_matches!(heard.next(METER, Duration::ZERO), Next::Heard(f) if f == [1]);
     }
 
     /// A receive waiting while another reads the port is told the moment

@@ -38,6 +38,7 @@ const STARTED: [u8; 11] = [OFF, 0, 0, 0, 0, 50, 0, 0x60, 0xea, 0, 0];
 const SIGNAL: i8 = -60;
 
 /// A receiver stick with a meter in range.
+#[derive(Debug)]
 pub struct Stick {
     radio: LoopbackRadio,
     configuration: Mutex<Vec<u8>>,
@@ -94,8 +95,7 @@ impl Stick {
     /// # Errors
     /// A frame over a telegram's data.
     pub fn hears(&self, frame: &Frame) -> Result<Option<Vec<u8>>> {
-        let heard = self.heard(frame)?;
-        Self::framed(&heard.into_iter().collect::<Vec<_>>())
+        Self::framed(self.heard(frame)?.as_slice())
     }
 
     /// The answers to a send request: its response, the telegram sent told
@@ -130,10 +130,14 @@ impl Stick {
 
     /// The option bits of the active configuration.
     fn options(&self) -> u16 {
-        match self.configuration.locked().as_slice() {
-            [_, low, high, ..] => u16::from_le_bytes([*low, *high]),
-            _ => 0,
-        }
+        // The guard ends with the statement, not with a match on it.
+        let bits = self
+            .configuration
+            .locked()
+            .get(1..3)
+            .and_then(<[u8]>::as_array::<2>)
+            .copied();
+        bits.map_or(0, u16::from_le_bytes)
     }
 
     /// `messages` on the line, each a SLIP frame; `None` where there are
@@ -141,7 +145,7 @@ impl Stick {
     fn framed(messages: &[Message]) -> Result<Option<Vec<u8>>> {
         let mut line = Vec::new();
         for message in messages {
-            line.extend(Framing::Slip.frame(&message.encode()?)?);
+            line.extend_from_slice(&Framing::Slip.frame(&message.encode()?)?);
         }
         Ok(Some(line).filter(|line| !line.is_empty()))
     }

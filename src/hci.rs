@@ -221,7 +221,7 @@ impl Message {
     /// A frame over a telegram's data.
     pub fn send(frame: &Frame, mode: u8, power: i8) -> Result<Self> {
         let mut payload = vec![mode, power.to_le_bytes()[0]];
-        payload.extend_from_slice(&frame.plain()?[1..]);
+        payload.extend(frame.plain()?.into_iter().skip(1));
         Ok(Self::new(GATEWAY, SEND, payload))
     }
 
@@ -232,8 +232,9 @@ impl Message {
     pub fn sent(&self) -> Result<Frame> {
         match (self.sap, self.id, self.payload.get(2..)) {
             (GATEWAY, SEND, Some(content)) => {
-                let length = u8::try_from(content.len())
-                    .map_err(|_| protocol_error("a telegram over its length"))?;
+                let length = u8::try_from(content.len()).map_err(|error| {
+                    protocol_error(format!("a telegram over its length: {error}"))
+                })?;
                 Frame::from_plain(&[&[length][..], content].concat())
             }
             _ => Err(protocol_error("no telegram to send")),
@@ -292,6 +293,7 @@ const fn refusal(status: u8) -> &'static str {
 mod tests {
     use super::*;
     use crate::frame::SND_UD;
+    use std::assert_matches;
 
     /// The Ping request and response as the specification writes them,
     /// SLIP's ends taken off: two bytes, then the check, least significant
@@ -304,14 +306,15 @@ mod tests {
         assert!(answer.answers(&ping));
         assert_eq!(answer.granted().expect("ok"), [] as [u8; 0]);
         assert_eq!(Message::response(&ping, OK, &[]), answer);
-        assert!(
-            Message::decode(&[0x01, 0x02, 0x00, 0xa0, 0xae]).is_err(),
+        assert_matches!(
+            Message::decode(&[0x01, 0x02, 0x00, 0xa0, 0xae]),
+            Err(_),
             "the check"
         );
-        assert!(Message::decode(&[0x01, 0x16]).is_err(), "no identifier");
-        assert!(Message::decode(&[0x01]).is_err(), "shorter than its check");
+        assert_matches!(Message::decode(&[0x01, 0x16]), Err(_), "no identifier");
+        assert_matches!(Message::decode(&[0x01]), Err(_), "shorter than its check");
         let long = Message::new(GATEWAY, SEND, vec![0; MAX_PAYLOAD + 1]);
-        assert!(long.encode().is_err(), "over the payload");
+        assert_matches!(long.encode(), Err(_), "over the payload");
     }
 
     #[test]
@@ -330,7 +333,7 @@ mod tests {
             .expect_err("unlisted");
         assert!(unlisted.message.contains("does not list"), "{unlisted}");
         let empty = Message::new(GATEWAY, 0x32, Vec::new());
-        assert!(empty.granted().is_err(), "no status");
+        assert_matches!(empty.granted(), Err(_), "no status");
     }
 
     /// A send request carries the frame plain less its length, and an
@@ -356,10 +359,10 @@ mod tests {
         assert_eq!(heard.heard().expect("heard"), Some(frame));
         assert_eq!(send.heard().expect("no event"), None);
         let short = Message::new(GATEWAY, RECEIVED, vec![0; 7]);
-        assert!(short.heard().is_err(), "too short for a frame");
+        assert_matches!(short.heard(), Err(_), "too short for a frame");
         let acked = Message::new(GATEWAY, RECEIVED, vec![0; 8]);
-        assert!(acked.heard().is_err(), "no frame");
-        assert!(heard.sent().is_err(), "an event is no send");
+        assert_matches!(acked.heard(), Err(_), "no frame");
+        assert_matches!(heard.sent(), Err(_), "an event is no send");
     }
 
     #[test]
@@ -368,6 +371,6 @@ mod tests {
         assert_eq!(Mode::named("c").expect("c").sending(), 0x04);
         assert_eq!(Mode::named("s").expect("s").listening(), 1);
         assert_eq!(Mode::T.listening(), Mode::C.listening(), "C and T at once");
-        assert!(Mode::named("T1").is_err());
+        assert_matches!(Mode::named("T1"), Err(_));
     }
 }
