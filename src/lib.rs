@@ -213,12 +213,13 @@ impl WirelessMBusTransport {
         let mut from = None;
         loop {
             let Some(heard) = self.air.receive(self.timeout)? else {
-                return Ok(from.map(|address| {
-                    Taken::new(self.unsolicited(address), std::mem::take(&mut bytes))
-                        .observing(M_BUS_IDENTIFICATION_NUMBER, frame::label(address))
-                }));
+                return Ok(None);
             };
             let frame = Frame::decode(&heard)?;
+            if from.is_some_and(|address| address != frame.address) {
+                bytes.clear();
+                return Ok(None);
+            }
             let more = records_of(&frame, SND_NR, &mut bytes)?;
             from = Some(frame.address);
             if !more {
