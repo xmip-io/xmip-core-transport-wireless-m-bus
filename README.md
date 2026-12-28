@@ -101,8 +101,18 @@ What a meter sends unasked, `SND_NR`, is at-most-once: the meter waits for no
 reply, and the telegram is off the air as it is heard. What a receive reads
 by `REQ_UD2` consumes nothing at the meter, which keeps holding it, so the
 verdict has nothing to tell the meter, whichever it is: a receive cycle that
-did not complete loses nothing, and the next read finds it again. Each Stream
-arrives whole.
+did not complete loses nothing, and the next read finds it again, from its
+beginning (`SND_NKE`) where the read before was cut.
+
+Each Stream arrives whole or not at all. Each meter's unasked telegrams are
+gathered apart (`unasked.rs`). A Stream over one telegram comes in the numbered
+fragments of EN 13757-7, the authentication and fragmentation layer (control
+information `90h`): one heard again is taken once, and a Stream with any fragment
+lost, the first and the last among them, is refused and audited. A telegram that
+names no fragment is a Stream alone; where its records say more follow (`1Fh`),
+that Stream is refused, since whether its first telegram was lost cannot be told.
+A meter sends 255 fragments at most, some 60,000 bytes. Its message authentication
+code is passed over, never checked.
 
 ## Security
 

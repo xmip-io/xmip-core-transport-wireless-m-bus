@@ -50,19 +50,21 @@ impl LoopbackRadio {
 
     /// The meter transmits the Stream it holds unasked, as many `SND_NR`
     /// telegrams as it takes.
-    ///
-    /// # Errors
-    /// Never on this air; the signature is the line's.
     #[cfg(test)]
     fn send_unasked(&self) -> Result<()> {
-        loop {
-            let data = self.meter.give(ANSWER_ROOM)?;
-            let more = data.last() == Some(&m_bus::record::MORE_FOLLOW);
-            self.queue(self.meter_frame(crate::frame::SND_NR, &data)?);
-            if !more {
-                return Ok(());
-            }
+        let header = Identity::short_header(self.meter.next_access());
+        let records = self.meter.give(usize::MAX)?;
+        let message = [&[CI_VARIABLE_SHORT][..], &header, &records].concat();
+        for data in crate::unasked::fragments(&message, crate::MAX_DATA) {
+            let telegram = Frame {
+                control: crate::frame::SND_NR,
+                address: self.meter.identity().link_address(),
+                ci: crate::unasked::AFL,
+                data,
+            };
+            self.queue(telegram.encode()?);
         }
+        Ok(())
     }
 
     /// A frame from the meter: its address, the short header, then `data`.

@@ -60,9 +60,14 @@ pub mod loopback;
 pub mod receiver;
 #[cfg(feature = "default")]
 pub mod stick;
+#[cfg(feature = "default")]
+mod unasked;
 
 #[cfg(feature = "default")]
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 #[cfg(feature = "default")]
 use std::time::Duration;
 
@@ -73,9 +78,14 @@ use m_bus::record::{self, CI_DATA_SEND, CI_VARIABLE_SHORT};
 #[cfg(feature = "default")]
 use transport::error::{Result, protocol_error};
 #[cfg(feature = "default")]
+use transport::turned;
+#[cfg(feature = "default")]
 use transport::{Acknowledgement, Arrived, Configured, Directions, Sharing, Taken, Transport};
 #[cfg(feature = "default")]
-use xcore::settings::{Read, Settings};
+use xcore::{
+    lock::Locked,
+    settings::{Read, Settings},
+};
 
 /// Why a Stream a meter sends unasked cannot be acknowledged after the
 /// receive cycle.
@@ -97,7 +107,9 @@ pub use receiver::Receiver;
 use transport::line::Line;
 
 #[cfg(feature = "default")]
-use crate::frame::{ACK, REQ_UD2, RSP_UD, SND_NKE, SND_NR, SND_UD};
+use crate::frame::{ACK, REQ_UD2, RSP_UD, SND_NKE, SND_UD};
+#[cfg(feature = "default")]
+use crate::unasked::Unasked;
 
 /// The room a meter's telegram leaves for records: the frame's data less
 /// the short header.
@@ -112,6 +124,11 @@ pub struct WirelessMBusTransport {
     air: Arc<dyn Line>,
     address: [u8; 8],
     timeout: Duration,
+    /// What meters send unasked, being put together.
+    unasked: Arc<Mutex<Unasked>>,
+    /// Whether a read stopped before its last telegram: the meter is where
+    /// that read left it, so the next begins by initializing it.
+    cut: Arc<AtomicBool>,
 }
 
 /// The device by its air's name, the meter it talks to and its wait; the
@@ -123,7 +140,7 @@ impl std::fmt::Debug for WirelessMBusTransport {
             .field("air", &self.air.name())
             .field("address", &self.address)
             .field("timeout", &self.timeout)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -136,6 +153,8 @@ impl WirelessMBusTransport {
             air,
             address,
             timeout: TIMEOUT,
+            unasked: Arc::default(),
+            cut: Arc::default(),
         }
     }
 
@@ -158,10 +177,10 @@ impl WirelessMBusTransport {
             data,
         };
         self.air.transmit(&frame.encode()?)?;
-        let answer = self
-            .air
-            .receive(self.timeout)?
-            .ok_or_else(|| transport::TransportError::retryable("the meter did not answer"))?;
+        let answer = self.air.receive(self.timeout)?.ok_or_else(|| {
+            let quiet = transport::TransportError::retryable("the meter did not answer");
+            turned::ran_out(quiet)
+        })?;
         Frame::decode(&answer)
     }
 
@@ -192,10 +211,14 @@ impl WirelessMBusTransport {
     /// An answer that is not the meter's data, or records that are no
     /// Stream.
     pub fn read_stream(&self) -> Result<Taken> {
+        if self.cut.swap(true, Ordering::Relaxed) {
+            self.initialize()?;
+        }
         let mut bytes = Vec::new();
         loop {
             let answer = self.exchange(REQ_UD2, CI_DATA_SEND, Vec::new())?;
-            if !records_of(&answer, RSP_UD, &mut bytes)? {
+            if !record::unpack(records(&answer, RSP_UD)?, &mut bytes)? {
+                self.cut.store(false, Ordering::Relaxed);
                 return Ok(Taken::new(self.origin(answer.address), bytes)
                     .observing(M_BUS_IDENTIFICATION_NUMBER, frame::label(answer.address)));
             }
@@ -206,23 +229,17 @@ impl WirelessMBusTransport {
     /// one Stream, as many as it takes, or `None` when the air is quiet.
     ///
     /// # Errors
-    /// A frame that is not a meter's transmission, or records that are no
-    /// Stream.
+    /// A frame that is not a meter's transmission, records that are no
+    /// Stream, or a Stream a telegram of which never came.
     pub fn listen(&self) -> Result<Option<Taken>> {
-        let mut bytes = Vec::new();
-        let mut from = None;
         loop {
             let Some(heard) = self.air.receive(self.timeout)? else {
+                turned::frame(self.unasked.locked().quiet())?;
                 return Ok(None);
             };
-            let frame = Frame::decode(&heard)?;
-            if from.is_some_and(|address| address != frame.address) {
-                bytes.clear();
-                return Ok(None);
-            }
-            let more = records_of(&frame, SND_NR, &mut bytes)?;
-            from = Some(frame.address);
-            if !more {
+            let frame = turned::frame(Frame::decode(&heard))?;
+            let whole = turned::frame(self.unasked.locked().take(&frame))?;
+            if let Some(bytes) = whole {
                 return Ok(Some(
                     Taken::new(self.unsolicited(frame.address), bytes)
                         .observing(M_BUS_IDENTIFICATION_NUMBER, frame::label(frame.address)),
@@ -239,17 +256,19 @@ impl WirelessMBusTransport {
     }
 }
 
-/// The records a meter's frame carries past its short header, if it is
-/// `control`, appended to `bytes`; whether more follow.
+/// The records of a meter's frame, past its short header, if it is `control`.
 #[cfg(feature = "default")]
-fn records_of(frame: &Frame, control: u8, bytes: &mut Vec<u8>) -> Result<bool> {
+fn records(frame: &Frame, control: u8) -> Result<&[u8]> {
     if frame.control != control || frame.ci != CI_VARIABLE_SHORT {
         return Err(protocol_error(format!(
             "control {:#04x} with information {:#04x} is not the meter's data",
             frame.control, frame.ci
         )));
     }
-    record::unpack(frame.data.get(4..).unwrap_or(&[]), bytes)
+    let [_access, _status, _, _, body @ ..] = frame.data.as_slice() else {
+        return Err(protocol_error("a frame cut short inside its short header"));
+    };
+    Ok(body)
 }
 
 #[cfg(feature = "default")]
@@ -299,6 +318,10 @@ impl Transport for WirelessMBusTransport {
 
     fn sending(&self) -> transport::Sending {
         transport::Sending::Gathered("one wM-Bus telegram carries the whole body")
+    }
+
+    fn taking(&self) -> transport::Taking {
+        transport::Taking::Whole("one wM-Bus telegram carries the whole body")
     }
 
     /// Write to the meter this device is configured for.
@@ -464,9 +487,8 @@ mod tests {
             data: vec![1, 0, 0, 0],
         };
         acknowledged(&frame).expect("an acknowledgement");
-        let mut bytes = Vec::new();
         assert_matches!(
-            records_of(&frame, RSP_UD, &mut bytes),
+            records(&frame, RSP_UD),
             Err(_),
             "an acknowledgement is no data"
         );
@@ -475,11 +497,7 @@ mod tests {
             ci: CI_DATA_SEND,
             ..frame
         };
-        assert_matches!(
-            records_of(&data, RSP_UD, &mut bytes),
-            Err(_),
-            "no short header"
-        );
+        assert_matches!(records(&data, RSP_UD), Err(_), "no short header");
         assert_matches!(acknowledged(&data), Err(_), "data is no acknowledgement");
     }
 }
